@@ -522,28 +522,30 @@ pub(crate) async fn sync_mailbox(
                 messages::clear(tx, mailbox_id)?;
             }
             let added = messages::upsert(tx, mailbox_id, &records)?;
-            // Mail from blocked senders goes on to Junk.
-            let junked = crate::actions::junk_blocked(tx, mailbox_id, &new_uids, now_ms())?;
+            let flagged = messages::apply_flags(tx, mailbox_id, &flag_changes)?;
+            let removed = messages::delete_uids(tx, mailbox_id, &removed)?;
+            // Actions the server has not heard about yet win over its older flags (ADR-0010 §2).
+            operations::reapply_pending(tx, mailbox_id, point.uid_validity)?;
+            mailboxes::set_sync_point(tx, mailbox_id, point)?;
+            // Mail from blocked senders goes on to Junk; folder rules sort what remains in the inbox.
+            let now = now_ms();
+            let mut to_wake = crate::actions::junk_blocked(tx, mailbox_id, &new_uids, now)?;
+            to_wake.extend(crate::rules::apply_new(tx, mailbox_id, &new_uids, now)?);
             if let Some(account_id) = &tell
                 && added > 0
             {
-                regards_store::arrivals::add(tx, mailbox_id, account_id, &new_uids, now_ms())?;
+                regards_store::arrivals::add(tx, mailbox_id, account_id, &new_uids, now)?;
             }
             // New mail (not a first look at the folder) from someone else ends
             // the snooze of its conversation.
             if added > 0 && !first_look {
                 end_answered_snoozes(tx, mailbox_id, &arrived)?;
             }
-            let flagged = messages::apply_flags(tx, mailbox_id, &flag_changes)?;
-            let removed = messages::delete_uids(tx, mailbox_id, &removed)?;
-            // Actions the server has not heard about yet win over its older flags (ADR-0010 §2).
-            operations::reapply_pending(tx, mailbox_id, point.uid_validity)?;
-            mailboxes::set_sync_point(tx, mailbox_id, point)?;
-            Ok((added, flagged, removed, junked))
+            Ok((added, flagged, removed, to_wake))
         })
         .await?;
-    let (added, flagged, removed, junked) = committed.value;
-    for account in junked {
+    let (added, flagged, removed, to_wake) = committed.value;
+    for account in to_wake {
         state.queue.wake_account(&account);
     }
     let _ = crate::details::fill(state, session, mailbox_id, &detail_uids).await;

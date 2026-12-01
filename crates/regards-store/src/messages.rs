@@ -334,20 +334,22 @@ pub fn set_moving_to(
 
 /// The server moved `uids` from `source` to `target`. With the new UIDs
 /// (COPYUID) the rows move in place and keep their ids, so undo still finds
-/// them; without, they are removed and the next sync of `target` brings them.
+/// them; without, they are removed and the caller syncs `target` to fetch them.
+/// Returns how many rows were moved in place.
 pub fn complete_move(
     tx: &Transaction<'_>,
     source: i64,
     target: i64,
     uids: &[u32],
     new_uids: Option<&[(u32, u32)]>,
-) -> Result<(), StoreError> {
+) -> Result<usize, StoreError> {
+    let mut placed = 0;
     if let Some(pairs) = new_uids {
         let mut statement = tx.prepare_cached(
             "UPDATE OR IGNORE messages SET mailbox_id = ?2, uid = ?4, moving_to = NULL \n             WHERE mailbox_id = ?1 AND uid = ?3 AND moving_to = ?2",
         )?;
         for (old, new) in pairs {
-            statement.execute(params![source, target, old, new])?;
+            placed += statement.execute(params![source, target, old, new])?;
         }
     }
     // Whatever did not move in place (no COPYUID, or a sync already fetched it there).
@@ -356,7 +358,7 @@ pub fn complete_move(
     for uid in uids {
         statement.execute(params![source, uid, target])?;
     }
-    Ok(())
+    Ok(placed)
 }
 
 /// Remove every message of a mailbox, for example after a UIDVALIDITY change.
