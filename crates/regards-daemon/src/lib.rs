@@ -34,6 +34,7 @@ mod people;
 mod prefetch;
 mod push;
 mod queue;
+mod rules;
 mod saved;
 mod scheduler;
 mod search;

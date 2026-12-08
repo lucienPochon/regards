@@ -48,11 +48,13 @@ export const UNDONE = [
   "Made a priority",
   "No longer a priority",
   "Discarded a message that was not sent",
+  "Sorted by rules",
 ];
 
 /** The service's sentence patterns, each with what says it here. */
 const PATTERNS: [RegExp, (match: RegExpExecArray) => string][] = [
   [/^Moved to (.+)$/, (m) => t("Moved to {folder}", { folder: m[1] })],
+  [/^Applied rule “(.*)”$/, (m) => t("Applied rule “{name}”", { name: m[1] })],
   [/^Marked (1 message|\d+ messages) read$/, (m) => tn(countOf(m[1]), "Marked 1 message read", "Marked {count} messages read")],
   [/^Marked (1 message|\d+ messages) unread$/, (m) => tn(countOf(m[1]), "Marked 1 message unread", "Marked {count} messages unread")],
   [/^Flagged (1 message|\d+ messages)$/, (m) => t("Flagged {messages}", { messages: messages(m[1]) })],
