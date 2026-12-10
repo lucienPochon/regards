@@ -28,6 +28,10 @@ pub struct Draft {
     pub sending: bool,
     /// Who it is from; the account's default identity when `None`.
     pub identity_id: Option<i64>,
+    /// The identity of another account the composer offered to switch to
+    /// ("offer, don't switch"): the address the mail was written to, say.
+    /// None once somebody has chosen it, or the draft never had one.
+    pub offer_identity_id: Option<i64>,
 }
 
 /// What a draft says; everything but its id and times.
@@ -42,6 +46,9 @@ pub struct Content {
     pub references: Vec<String>,
     pub replying_to: Option<i64>,
     pub identity_id: Option<i64>,
+    /// The identity of another account the composer offers to switch to,
+    /// while nobody has ([`Draft::offer_identity_id`]).
+    pub offer_identity_id: Option<i64>,
     /// Its formatted version, `body` being the plain one; none for plain text.
     pub html: Option<String>,
 }
@@ -55,7 +62,8 @@ pub fn create(tx: &Transaction<'_>, account_id: &str, content: &Content, now: i6
     }
     tx.execute(
         "INSERT INTO drafts (account_id, to_json, cc_json, bcc_json, subject, body, in_reply_to, references_json, \
-         replying_to, created_at, updated_at, identity_id, html) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12)",
+         replying_to, created_at, updated_at, identity_id, html, offer_identity_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
         params![
             account_id,
             json(&content.to),
@@ -69,6 +77,7 @@ pub fn create(tx: &Transaction<'_>, account_id: &str, content: &Content, now: i6
             now,
             content.identity_id,
             content.html,
+            content.offer_identity_id,
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -83,7 +92,7 @@ pub fn set_identity(tx: &Transaction<'_>, id: i64, identity_id: i64, body: &str,
         ));
     }
     tx.execute(
-        "UPDATE drafts SET identity_id = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
+        "UPDATE drafts SET identity_id = ?2, body = ?3, updated_at = ?4, offer_identity_id = NULL WHERE id = ?1",
         params![id, identity_id, body, now],
     )?;
     Ok(())
@@ -115,7 +124,7 @@ pub fn move_to(
         crate::draft_sync::queue_delete(tx, &draft.account_id, mailbox_id, uid)?;
     }
     tx.execute(
-        "UPDATE drafts SET account_id = ?2, identity_id = ?3, body = ?4, updated_at = ?5, \
+        "UPDATE drafts SET account_id = ?2, identity_id = ?3, body = ?4, updated_at = ?5, offer_identity_id = NULL, \
          server_message_id = NULL, server_mailbox_id = NULL, server_uid = NULL, uploaded_at = NULL \
          WHERE id = ?1",
         params![id, account_id, identity_id, body, now],
@@ -190,7 +199,7 @@ pub fn is_threaded_forward(conn: &Connection, id: i64) -> Result<bool, StoreErro
 
 const COLUMNS: &str = "d.id, d.account_id, d.to_json, d.cc_json, d.bcc_json, d.subject, d.body, d.in_reply_to, \
     d.references_json, d.replying_to, d.created_at, d.updated_at, \
-    EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id), d.html, d.identity_id";
+    EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id), d.html, d.identity_id, d.offer_identity_id";
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Draft>, StoreError> {
     conn.query_row(
@@ -217,25 +226,22 @@ pub fn list(conn: &Connection, account_id: Option<&str>) -> Result<Vec<Draft>, S
     Ok(drafts)
 }
 
-/// Drafts being written (not those in the outbox) in an account that answer
-/// one of these messages: by its Message-ID, which stays when the message
-/// moves, or by the stored message itself. Oldest first.
-pub fn answering(
-    conn: &Connection,
-    account_id: &str,
-    message_ids: &[String],
-    rows: &[i64],
-) -> Result<Vec<Draft>, StoreError> {
+/// Drafts being written (not those in the outbox) that answer one of these
+/// messages: by its Message-ID, which stays when the message moves, or by
+/// the stored message itself. Every account's: a reply may be written in
+/// another account's drafts than the mail's own (a declared route moves it
+/// there), and the conversation is still one. Oldest first.
+pub fn answering(conn: &Connection, message_ids: &[String], rows: &[i64]) -> Result<Vec<Draft>, StoreError> {
     let message_ids = serde_json::to_string(message_ids).expect("strings always serialize");
     let rows = serde_json::to_string(rows).expect("numbers always serialize");
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM drafts d WHERE d.account_id = ?1 \
-         AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id) \
-         AND (d.in_reply_to IN (SELECT value FROM json_each(?2)) OR d.replying_to IN (SELECT value FROM json_each(?3))) \
+        "SELECT {COLUMNS} FROM drafts d \
+         WHERE NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = d.id) \
+         AND (d.in_reply_to IN (SELECT value FROM json_each(?1)) OR d.replying_to IN (SELECT value FROM json_each(?2))) \
          ORDER BY d.updated_at, d.id"
     ))?;
     let drafts = statement
-        .query_map(params![account_id, message_ids, rows], from_row)?
+        .query_map(params![message_ids, rows], from_row)?
         .map(|row| row?)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(drafts)
@@ -403,6 +409,7 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<Result<Draft, StoreError>> {
             sending: row.get(12)?,
             html: row.get(13)?,
             identity_id: row.get(14)?,
+            offer_identity_id: row.get(15)?,
         })
     };
     Ok(parse())
@@ -525,12 +532,12 @@ mod tests {
                 let first = create(tx, "a1", &reply("plan@x"), 1_000)?;
                 create(tx, "a1", &reply("other@x"), 2_000)?;
                 create(tx, "a1", &Content::default(), 3_000)?;
-                create(tx, "a2", &reply("plan@x"), 4_000)?;
+                let from_other = create(tx, "a2", &reply("plan@x"), 4_000)?;
                 let second = create(tx, "a1", &reply("plan-2@x"), 5_000)?;
-                let found = answering(tx, "a1", &["plan@x".into(), "plan-2@x".into()], &[])?;
+                let found = answering(tx, &["plan@x".into(), "plan-2@x".into()], &[])?;
                 Ok((
                     found.into_iter().map(|draft| draft.id).collect::<Vec<_>>(),
-                    vec![first, second],
+                    vec![first, from_other, second],
                 ))
             })
             .await
@@ -538,7 +545,7 @@ mod tests {
             .value;
         assert_eq!(
             found, expected,
-            "this account's replies to the conversation, oldest first"
+            "every account's replies to the conversation — a declared route writes one in another account's drafts — oldest first"
         );
     }
 
