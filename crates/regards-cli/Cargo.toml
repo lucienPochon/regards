@@ -24,7 +24,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The user's Path (`regards path`). 0.6.1 is the version Tauri already brings in.
-windows-registry = "=0.6.1"
+windows-registry = "=0.101.0"
 windows-sys = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
