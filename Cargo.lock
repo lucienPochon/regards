@@ -3722,6 +3722,7 @@ dependencies = [
  "regards-core",
  "regards-daemon",
  "regards-ipc",
+ "regards-net",
  "regards-store",
  "regards-vault",
  "serde",
