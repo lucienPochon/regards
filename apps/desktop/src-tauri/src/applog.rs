@@ -76,7 +76,7 @@ fn append_to(path: &Path, secs: i64, message: &str) {
             "{}:{:02} UTC  {}",
             crate::support::timestamp(secs),
             secs.rem_euclid(60),
-            message.replace(['\r', '\n'], " ")
+            regards_net::connlog::mask_addresses(&message.replace(['\r', '\n'], " "))
         );
     }
 }

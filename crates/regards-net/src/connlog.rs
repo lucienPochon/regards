@@ -149,6 +149,22 @@ pub fn redact(text: &str) -> String {
     line
 }
 
+/// `text` with every word that has an `@` in it (an address, or a login
+/// name that is one) replaced by `<address>`, and nothing else changed: for
+/// logs, where a server's own words end up in an error.
+pub fn mask_addresses(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|word| {
+            if word.contains('@') {
+                let end = word.trim_end().len();
+                format!("<address>{}", &word[end..])
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect()
+}
+
 /// "2026-10-21 23:40:12.345Z".
 fn timestamp() -> String {
     let ms = SystemTime::now()
@@ -178,6 +194,16 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_line_keeps_its_shape_without_its_addresses() {
+        assert_eq!(
+            mask_addresses("WARN sync:  error=no mailbox for <ada@example.org>, sorry\n\tnext é\n"),
+            "WARN sync:  error=no mailbox for <address> sorry\n\tnext é\n"
+        );
+        assert_eq!(mask_addresses("user=ada@example.org"), "<address>");
+        assert_eq!(mask_addresses(""), "");
+    }
 
     #[test]
     fn what_servers_say_keeps_no_address() {

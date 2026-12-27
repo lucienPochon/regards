@@ -149,7 +149,10 @@ async fn report(app: &AppHandle) -> String {
             if let Ok(bytes) = std::fs::read(&path) {
                 let start = bytes.len().saturating_sub(MAX_LOG);
                 out.push_str(&format!("\n--- {label} ---\n"));
-                out.push_str(&String::from_utf8_lossy(&bytes[start..]));
+                // Masked again: a log written by an older version may hold some.
+                out.push_str(&regards_net::connlog::mask_addresses(&String::from_utf8_lossy(
+                    &bytes[start..],
+                )));
             }
         }
     }

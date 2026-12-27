@@ -15,6 +15,7 @@ path = "src/main.rs"
 regards-core.workspace = true
 regards-daemon.workspace = true
 regards-ipc.workspace = true
+regards-net.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
